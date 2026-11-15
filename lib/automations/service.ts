@@ -1,3 +1,4 @@
+import { CAMPAIGN_DEFAULTS } from "@/lib/automations/defaults";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { calculateCtr, normalizeTopKeywords } from "@/lib/tracking/analytics";
@@ -51,14 +52,15 @@ export const createAutomationSchema = z
     // Minutes to wait before the follow-up. Capped at 24h so it stays inside
     // Instagram's messaging window.
     followUpDelayMinutes: z.number().int().min(0).max(1440).optional().default(0),
-    publicReplyEnabled: z.boolean().optional().default(false),
+    // Edison (2026-11-15): every campaign likes and publicly replies to the comment unless told otherwise.
+    publicReplyEnabled: z.boolean().optional().default(true),
     publicReplyMessage: z.string().max(1000).optional().nullable(),
     publicReplyMessages: z
       .array(z.string().max(1000))
       .max(10)
       .optional()
       .default([]),
-    likeComment: z.boolean().optional().default(false),
+    likeComment: z.boolean().optional().default(true),
     // Empty string means "no tracked link"; a URL sets one.
     trackedDestinationUrl: z
       .union([z.string().url(), z.literal("")])
@@ -386,6 +388,10 @@ export async function createCampaign(
   )
     .map((m) => m.trim())
     .filter(Boolean);
+  // Public replies on but no wording given: use the default lines so a reply still goes out.
+  if (parsed.data.publicReplyEnabled && publicReplyList.length === 0) {
+    publicReplyList.push(...CAMPAIGN_DEFAULTS.publicReplyMessages);
+  }
 
   const automation = await prisma.automation.create({
     data: {

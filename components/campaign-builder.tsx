@@ -217,9 +217,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [matchMode, setMatchMode] = useState<MatchMode>("specific");
   const [keywordText, setKeywordText] = useState("");
   const [dmTriggerEnabled, setDmTriggerEnabled] = useState(false);
-  const [likeComment, setLikeComment] = useState(false);
+  const [likeComment, setLikeComment] = useState(true);
 
-  const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
+  const [publicReplyEnabled, setPublicReplyEnabled] = useState(true);
   const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([
     ...CAMPAIGN_DEFAULTS.publicReplyMessages,
   ]);

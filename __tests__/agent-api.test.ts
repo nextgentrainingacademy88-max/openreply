@@ -125,6 +125,24 @@ describe("createCampaign forceDraft", () => {
     );
   });
 
+  it("likes and publicly replies to comments by default, with the default lines", async () => {
+    await createCampaign("ws_1", input, { forceDraft: true });
+
+    const data = mockPrisma.automation.create.mock.calls[0][0].data;
+    expect(data.likeComment).toBe(true);
+    expect(data.publicReplyEnabled).toBe(true);
+    expect(data.publicReplyMessages.length).toBeGreaterThan(0);
+  });
+
+  it("still lets a campaign switch the like and public reply off", async () => {
+    await createCampaign("ws_1", { ...input, likeComment: false, publicReplyEnabled: false });
+
+    const data = mockPrisma.automation.create.mock.calls[0][0].data;
+    expect(data.likeComment).toBe(false);
+    expect(data.publicReplyEnabled).toBe(false);
+    expect(data.publicReplyMessages).toEqual([]);
+  });
+
   it("rejects input without keywords before touching the database", async () => {
     const result = await createCampaign("ws_1", { ...input, keywords: [] });
 
