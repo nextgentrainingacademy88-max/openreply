@@ -36,6 +36,11 @@ const {
     instagramAccount: {
       findUnique: vi.fn(),
     },
+    dmRecipient: {
+      upsert: vi.fn(),
+      updateMany: vi.fn(),
+      findUnique: vi.fn(),
+    },
     operationalEvent: {
       create: vi.fn(),
     },
@@ -251,6 +256,13 @@ beforeEach(() => {
     workspaceId: "workspace_123",
   });
   mockPrisma.operationalEvent.create.mockResolvedValue({});
+  mockPrisma.dmRecipient.upsert.mockResolvedValue({
+    id: "recipient_1",
+    clickToken: "token_token_token_0001",
+    lastInteractionAt: null,
+  });
+  mockPrisma.dmRecipient.updateMany.mockResolvedValue({ count: 1 });
+  mockPrisma.dmRecipient.findUnique.mockResolvedValue(null);
   mockDecryptToken.mockReturnValue("decrypted_token");
   mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
   mockReserveWorkspaceDMSend.mockResolvedValue({

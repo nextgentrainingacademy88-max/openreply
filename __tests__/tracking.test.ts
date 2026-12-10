@@ -77,6 +77,20 @@ describe("tracked link messages", () => {
       "https://manychat-alternative.com/r/abc123"
     );
   });
+
+  it("adds a per-person click token to the redirect URL and to {link}", () => {
+    expect(
+      buildTrackedUrl("abc123", "https://manychat-alternative.com", "tok_en-1")
+    ).toBe("https://manychat-alternative.com/r/abc123?u=tok_en-1");
+    expect(
+      renderMessageWithTracking({
+        message: "Link: {link}",
+        trackedLinks: [{ slug: "abc123", destinationUrl: "https://example.com/" }],
+        baseUrl: "https://manychat-alternative.com",
+        clickToken: "tok_en-1",
+      })
+    ).toBe("Link: https://manychat-alternative.com/r/abc123?u=tok_en-1");
+  });
 });
 
 describe("campaign analytics helpers", () => {

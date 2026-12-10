@@ -83,6 +83,7 @@ model Workspace {
   dmLogs            DmLog[]
   trackedLinks      TrackedLink[]
   linkClicks        LinkClick[]
+  dmRecipients      DmRecipient[]
   webhookEvents     WebhookEvent[]
   operationalEvents OperationalEvent[]
 
@@ -205,6 +206,15 @@ model Automation {
   // Minutes to wait after the link is delivered before sending the follow-up.
   // 0 sends it right away.
   followUpDelayMinutes Int @default(0)
+  // Reminder DMs (docs/reminders.md). Existing campaigns keep both OFF.
+  followReminderEnabled      Boolean @default(false)
+  followReminderMessage      String?
+  followReminderDelayMinutes Int     @default(180)
+  linkReminderEnabled        Boolean @default(false)
+  linkReminderMessage        String?
+  linkReminderDelayMinutes   Int     @default(1200)
+  // What the person asked for, used as {item} in the reminder wording.
+  itemName String?
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])
@@ -226,6 +236,7 @@ model Automation {
   trackedLinks     TrackedLink[]
   linkClicks       LinkClick[]
   followGains      CampaignFollow[]
+  dmRecipients     DmRecipient[]
 
   @@index([workspaceId])
   @@index([instagramAccountId])
@@ -323,6 +334,46 @@ model CampaignFollow {
 
   @@unique([automationId, instagramUserId])
   @@index([workspaceId])
+}
+
+// One row per (campaign, person) who tapped a button or messaged the account.
+// Holds the per-person click token and the reminder schedule. Scheduling lives
+// here (not in Redis): the worker sweeps rows whose *DueAt has passed. See
+// docs/reminders.md.
+model DmRecipient {
+  id            String @id @default(cuid())
+  workspaceId   String
+  automationId  String
+  userId        String
+  commenterName String?
+
+  // Random, unguessable; carried in link buttons as /r/<slug>?u=<clickToken>.
+  clickToken String @unique
+
+  // Null = nothing scheduled.
+  followReminderDueAt DateTime?
+  linkReminderDueAt   DateTime?
+
+  // Last tap or inbound message: opens the 24 hour messaging window.
+  lastInteractionAt DateTime?
+
+  linkSentAt           DateTime?
+  linkClickedAt        DateTime?
+  followReminderSentAt DateTime?
+  linkReminderSentAt   DateTime?
+  reminderError        String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  workspace  Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  automation Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+
+  @@unique([automationId, userId])
+  @@index([workspaceId])
+  @@index([userId])
+  @@index([followReminderDueAt])
+  @@index([linkReminderDueAt])
 }
 
 model LinkClick {

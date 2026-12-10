@@ -9,11 +9,13 @@
  */
 
 import { CAMPAIGN_DEFAULTS } from "@/lib/automations/defaults";
+import { renderReminderMessage, resolveItemName } from "@/lib/automations/reminder-text";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft,
+  BellRing,
   Link as LinkIcon,
   MousePointerClick,
   Pause,
@@ -24,7 +26,7 @@ import {
   UserPlus,
   XCircle,
 } from "lucide-react";
-import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
+import CampaignPreview, { formatDelay, type PreviewTab } from "@/components/campaign-preview";
 import { cn } from "@/lib/cn";
 import {
   Badge,
@@ -56,6 +58,14 @@ interface Campaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  // Reminder DMs. Optional so an older API response still loads (reminders off).
+  followReminderEnabled?: boolean;
+  followReminderMessage?: string | null;
+  followReminderDelayMinutes?: number | null;
+  linkReminderEnabled?: boolean;
+  linkReminderMessage?: string | null;
+  linkReminderDelayMinutes?: number | null;
+  itemName?: string | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -74,6 +84,13 @@ interface Campaign {
     clicks: number;
     newFollowers: number;
     ctr: number;
+    // Counts of people reminded and what they did next. May be missing.
+    reminders?: {
+      followSent: number;
+      linkSent: number;
+      opened: number;
+      openedAfterReminder: number;
+    };
   };
 }
 
@@ -176,6 +193,29 @@ export default function CampaignDetailPage() {
         : [];
   const hasLink = Boolean(campaign.trackedLinks?.[0]?.destinationUrl);
   const hasSecondLink = Boolean(campaign.trackedLinks?.[1]?.destinationUrl);
+
+  const followReminderOn = Boolean(campaign.followReminderEnabled) && campaign.requireFollow;
+  const linkReminderOn = Boolean(campaign.linkReminderEnabled) && hasLink;
+  const followReminderDelay =
+    campaign.followReminderDelayMinutes ?? CAMPAIGN_DEFAULTS.followReminderDelayMinutes;
+  const linkReminderDelay =
+    campaign.linkReminderDelayMinutes ?? CAMPAIGN_DEFAULTS.linkReminderDelayMinutes;
+  const reminderText = (message: string | null | undefined, fallback: string) =>
+    renderReminderMessage({
+      message: message?.trim() || fallback,
+      commenterName: "username",
+      itemName: campaign.itemName,
+      dmMessage: campaign.dmMessage,
+    });
+  const reminderStats = campaign.analytics.reminders;
+  const reminderMetrics = reminderStats
+    ? [
+        { label: "Follow reminders sent", value: reminderStats.followSent },
+        { label: "Link reminders sent", value: reminderStats.linkSent },
+        { label: "Opened the link", value: reminderStats.opened },
+        { label: "Opened after a reminder", value: reminderStats.openedAfterReminder },
+      ]
+    : [];
 
   const trigger = campaign.matchAnyPost
     ? "Any post or reel"
@@ -316,6 +356,50 @@ export default function CampaignDetailPage() {
             </p>
           </Summary>
         )}
+
+        <Summary title="Reminders" editHref={`/campaigns/${campaign.id}/edit`}>
+          {!followReminderOn && !linkReminderOn ? (
+            <p className="text-xs text-muted">Off. Nobody gets a reminder.</p>
+          ) : (
+            <>
+              {followReminderOn && (
+                <div className="space-y-1.5">
+                  <p className="text-xs text-muted">
+                    If they have not followed, {formatDelay(followReminderDelay)} after they tap
+                  </p>
+                  <FieldBox>
+                    {reminderText(
+                      campaign.followReminderMessage,
+                      CAMPAIGN_DEFAULTS.followReminderMessage
+                    )}
+                  </FieldBox>
+                </div>
+              )}
+              {linkReminderOn && (
+                <div className="space-y-1.5">
+                  <p className="text-xs text-muted">
+                    If they have not opened the link, {formatDelay(linkReminderDelay)} after it is sent
+                  </p>
+                  <FieldBox>
+                    {reminderText(
+                      campaign.linkReminderMessage,
+                      CAMPAIGN_DEFAULTS.linkReminderMessage
+                    )}
+                  </FieldBox>
+                </div>
+              )}
+              <p className="text-xs text-muted">
+                What they asked for:{" "}
+                <span className="text-foreground">
+                  {resolveItemName({
+                    itemName: campaign.itemName,
+                    dmMessage: campaign.dmMessage,
+                  })}
+                </span>
+              </p>
+            </>
+          )}
+        </Summary>
       </div>
 
       {/* Right: top bar + tabs */}
@@ -368,6 +452,20 @@ export default function CampaignDetailPage() {
           </div>
         )}
 
+        {tab === "insights" && reminderMetrics.length > 0 && (
+          <div className="space-y-2">
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+              <BellRing className="h-4 w-4 text-accent" aria-hidden="true" />
+              Reminders
+            </h2>
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+              {reminderMetrics.map((m) => (
+                <StatCard key={m.label} label={m.label} value={m.value} />
+              ))}
+            </div>
+          </div>
+        )}
+
         {tab === "preview" && (
           <div className="flex justify-center sm:justify-start">
           <CampaignPreview
@@ -403,6 +501,13 @@ export default function CampaignDetailPage() {
             followUpEnabled={campaign.followUpEnabled ?? false}
             followUpMessage={campaign.followUpMessage ?? ""}
             followUpDelayMinutes={campaign.followUpDelayMinutes ?? 0}
+            followReminderEnabled={followReminderOn}
+            followReminderMessage={campaign.followReminderMessage ?? ""}
+            followReminderDelayMinutes={followReminderDelay}
+            linkReminderEnabled={linkReminderOn}
+            linkReminderMessage={campaign.linkReminderMessage ?? ""}
+            linkReminderDelayMinutes={linkReminderDelay}
+            itemName={campaign.itemName ?? ""}
           />
           </div>
         )}

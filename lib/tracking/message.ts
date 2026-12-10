@@ -51,14 +51,23 @@ export function renderMessageWithoutLink({
     .trim();
 }
 
-export function buildTrackedUrl(slug: string, baseUrl?: string) {
+/**
+ * Tracked redirect URL. A per-person `clickToken` is appended as `?u=` so the
+ * redirect route can tell WHO opened a link (reminder DMs, docs/reminders.md).
+ */
+export function buildTrackedUrl(
+  slug: string,
+  baseUrl?: string,
+  clickToken?: string | null
+) {
   const resolvedBaseUrl =
     baseUrl ??
     (typeof window !== "undefined"
       ? window.location.origin
       : process.env.NEXTAUTH_URL ?? "http://localhost:3000");
 
-  return `${resolvedBaseUrl.replace(/\/$/, "")}/r/${slug}`;
+  const url = `${resolvedBaseUrl.replace(/\/$/, "")}/r/${slug}`;
+  return clickToken ? `${url}?u=${encodeURIComponent(clickToken)}` : url;
 }
 
 export function renderMessageWithTracking({
@@ -66,18 +75,20 @@ export function renderMessageWithTracking({
   commenterName,
   trackedLinks,
   baseUrl,
+  clickToken,
 }: {
   message: string;
   commenterName?: string | null;
   trackedLinks?: MessageTrackedLink[];
   baseUrl?: string;
+  clickToken?: string | null;
 }) {
   let rendered = message.replace(/\{username\}/gi, commenterName ?? "there");
   const primaryLink = trackedLinks?.[0];
 
   if (!primaryLink) return rendered;
 
-  const trackedUrl = buildTrackedUrl(primaryLink.slug, baseUrl);
+  const trackedUrl = buildTrackedUrl(primaryLink.slug, baseUrl, clickToken);
 
   if (/\{link\}/i.test(rendered)) {
     return rendered.replace(/\{link\}/gi, trackedUrl);

@@ -1,6 +1,7 @@
 "use client";
 
 import { CAMPAIGN_DEFAULTS } from "@/lib/automations/defaults";
+import { renderReminderMessage } from "@/lib/automations/reminder-text";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -42,6 +43,16 @@ interface CampaignPreviewProps {
   followUpEnabled: boolean;
   followUpMessage: string;
   followUpDelayMinutes?: number;
+  // Reminder DMs. Pass the settings as saved; the preview only shows a
+  // reminder that applies (follow reminder needs the follow gate, link
+  // reminder needs a link).
+  followReminderEnabled?: boolean;
+  followReminderMessage?: string;
+  followReminderDelayMinutes?: number;
+  linkReminderEnabled?: boolean;
+  linkReminderMessage?: string;
+  linkReminderDelayMinutes?: number;
+  itemName?: string;
 }
 
 const SAMPLE_USER = "username";
@@ -93,6 +104,12 @@ const Ico = {
 };
 
 /* ----------------------------- helpers ----------------------------- */
+
+/** 180 -> "3 h", 150 -> "2.5 h", 45 -> "45 min". */
+export function formatDelay(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  return `${Number((minutes / 60).toFixed(2))} h`;
+}
 
 function renderMessage(text: string, hasLink: boolean, linkUrl?: string) {
   const withName = text.replace(/\{username\}/g, SAMPLE_USER);
@@ -325,6 +342,13 @@ function DmScreen({
   followUpDelayMinutes = 0,
   linkUrl,
   inboundMessage,
+  followReminderEnabled = false,
+  followReminderMessage = "",
+  followReminderDelayMinutes = CAMPAIGN_DEFAULTS.followReminderDelayMinutes,
+  linkReminderEnabled = false,
+  linkReminderMessage = "",
+  linkReminderDelayMinutes = CAMPAIGN_DEFAULTS.linkReminderDelayMinutes,
+  itemName = "",
 }: {
   username: string;
   avatarUrl: string | null;
@@ -345,7 +369,43 @@ function DmScreen({
   followUpDelayMinutes?: number;
   // Present on the keyword-trigger thread: the DM the user sends to start it.
   inboundMessage?: string;
+  followReminderEnabled?: boolean;
+  followReminderMessage?: string;
+  followReminderDelayMinutes?: number;
+  linkReminderEnabled?: boolean;
+  linkReminderMessage?: string;
+  linkReminderDelayMinutes?: number;
+  itemName?: string;
 }) {
+  // Only reminders that apply to this campaign are shown.
+  const showFollowReminder = followReminderEnabled && requireFollow;
+  const showLinkReminder = linkReminderEnabled && hasLink;
+  // With a reminder on, the first DM must be a button. A campaign with its own
+  // opening DM keeps it; a follow gate already opens with the follow prompt.
+  const showDefaultOpening =
+    !openingDmEnabled &&
+    !requireFollow &&
+    inboundMessage === undefined &&
+    (followReminderEnabled || linkReminderEnabled);
+  const reminderText = (message: string, fallback: string) =>
+    renderReminderMessage({
+      message: message.trim() || fallback,
+      commenterName: SAMPLE_USER,
+      itemName,
+      dmMessage: revealMessage,
+    });
+  const linkButtons = (
+    <>
+      <div className="mx-1.5 mb-1.5 rounded-xl bg-zinc-700 px-4 py-1.5 text-center text-sm font-medium text-white">
+        {linkButtonLabel || CAMPAIGN_DEFAULTS.linkButtonLabel}
+      </div>
+      {hasSecondLink && (
+        <div className="mx-1.5 mb-1.5 rounded-xl bg-zinc-700 px-4 py-1.5 text-center text-sm font-medium text-white">
+          {secondLinkButtonLabel || CAMPAIGN_DEFAULTS.secondaryButtonLabel}
+        </div>
+      )}
+    </>
+  );
   return (
     <div className="flex h-full flex-col text-white">
       <StatusBar />
@@ -359,7 +419,7 @@ function DmScreen({
         </span>
       </div>
 
-      <div className="flex-1 space-y-3 px-3 py-4">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-4 [scrollbar-width:none]">
         {inboundMessage !== undefined && (
           <div className="flex justify-end">
             <div className="max-w-[80%] rounded-2xl rounded-br-md bg-accent px-3 py-2 text-sm">
@@ -385,6 +445,26 @@ function DmScreen({
             </div>
           </>
         )}
+        {showDefaultOpening && (
+          <>
+            <div className="flex items-end gap-2">
+              <Avatar url={avatarUrl} size={24} />
+              <div className="max-w-[80%] overflow-hidden rounded-2xl rounded-bl-md bg-zinc-800">
+                <p className="whitespace-pre-wrap px-3 py-2 text-sm">
+                  {CAMPAIGN_DEFAULTS.openingDmMessage.replace(/\{username\}/g, SAMPLE_USER)}
+                </p>
+                <div className="mx-1.5 mb-1.5 rounded-xl bg-zinc-700 px-4 py-1.5 text-center text-sm font-medium text-white">
+                  {CAMPAIGN_DEFAULTS.openingDmButtonLabel}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <div className="rounded-2xl rounded-br-md bg-accent px-3 py-2 text-sm">
+                {CAMPAIGN_DEFAULTS.openingDmButtonLabel}
+              </div>
+            </div>
+          </>
+        )}
         {requireFollow && (
           <>
             <div className="flex items-end gap-2">
@@ -402,6 +482,24 @@ function DmScreen({
             <div className="flex justify-end">
               <div className="rounded-2xl rounded-br-md bg-accent px-3 py-2 text-sm">
                 {followPromptButtonLabel || CAMPAIGN_DEFAULTS.followPromptButtonLabel}
+              </div>
+            </div>
+          </>
+        )}
+        {showFollowReminder && (
+          <>
+            <p className="py-1 text-center text-[11px] text-zinc-500">
+              Still not following? {formatDelay(followReminderDelayMinutes)} after the tap
+            </p>
+            <div className="flex items-end gap-2">
+              <Avatar url={avatarUrl} size={24} />
+              <div className="max-w-[80%] overflow-hidden rounded-2xl rounded-bl-md bg-zinc-800">
+                <p className="whitespace-pre-wrap px-3 py-2 text-sm">
+                  {reminderText(followReminderMessage, CAMPAIGN_DEFAULTS.followReminderMessage)}
+                </p>
+                <div className="mx-1.5 mb-1.5 rounded-xl bg-zinc-700 px-4 py-1.5 text-center text-sm font-medium text-white">
+                  {followPromptButtonLabel || CAMPAIGN_DEFAULTS.followPromptButtonLabel}
+                </div>
               </div>
             </div>
           </>
@@ -442,6 +540,22 @@ function DmScreen({
             </div>
           );
         })()}
+        {showLinkReminder && (
+          <>
+            <p className="py-1 text-center text-[11px] text-zinc-500">
+              Link not opened? {formatDelay(linkReminderDelayMinutes)} after it was sent
+            </p>
+            <div className="flex items-end gap-2">
+              <Avatar url={avatarUrl} size={24} />
+              <div className="max-w-[80%] overflow-hidden rounded-2xl rounded-bl-md bg-zinc-800">
+                <p className="whitespace-pre-wrap px-3 py-2 text-sm">
+                  {reminderText(linkReminderMessage, CAMPAIGN_DEFAULTS.linkReminderMessage)}
+                </p>
+                {linkButtons}
+              </div>
+            </div>
+          </>
+        )}
         {followUpEnabled && (
           <>
             {followUpDelayMinutes > 0 && (
@@ -530,6 +644,13 @@ export default function CampaignPreview(props: CampaignPreviewProps) {
             followUpMessage={props.followUpMessage}
             followUpDelayMinutes={props.followUpDelayMinutes}
             linkUrl={props.linkUrl}
+            followReminderEnabled={props.followReminderEnabled}
+            followReminderMessage={props.followReminderMessage}
+            followReminderDelayMinutes={props.followReminderDelayMinutes}
+            linkReminderEnabled={props.linkReminderEnabled}
+            linkReminderMessage={props.linkReminderMessage}
+            linkReminderDelayMinutes={props.linkReminderDelayMinutes}
+            itemName={props.itemName}
           />
         )}
         {activeTab === "dmTrigger" && (

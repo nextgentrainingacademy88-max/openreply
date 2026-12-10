@@ -1,6 +1,7 @@
 import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
+import { sweepReminders } from "@/lib/reminders/sweep";
 import os from "node:os";
 
 const worker = createDMWorker();
@@ -30,13 +31,30 @@ async function heartbeat() {
 void heartbeat();
 const heartbeatTimer = setInterval(() => void heartbeat(), HEARTBEAT_INTERVAL_MS);
 
-async function poll() {
+async function pollComments() {
   try {
     await reconcileComments();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("[DM Worker] Comment reconciliation failed:", message);
   }
+}
+
+// Reminder DMs (docs/reminders.md) ride the same tick, but run beside the
+// comment sweep rather than after it: a slow or failing reconciliation must not
+// delay or stop reminders, and the reverse. sweepReminders() refuses to overlap
+// itself, so a slow sweep just makes the next tick a no-op.
+async function pollReminders() {
+  try {
+    await sweepReminders();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("[DM Worker] Reminder sweep failed:", message);
+  }
+}
+
+async function poll() {
+  await Promise.allSettled([pollComments(), pollReminders()]);
 }
 
 // Kick off one sweep shortly after boot, then on a fixed interval.

@@ -21,6 +21,7 @@ import {
   UserPlus,
   Link2,
   Clock,
+  BellRing,
   Plus,
   X,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import { CAMPAIGN_DEFAULTS } from "@/lib/automations/defaults";
+import { resolveItemName } from "@/lib/automations/reminder-text";
 import { cn } from "@/lib/cn";
 import {
   IMPORT_QUEUE_KEY,
@@ -62,6 +64,14 @@ interface LoadedCampaign {
   followUpEnabled: boolean;
   followUpMessage: string | null;
   followUpDelayMinutes: number | null;
+  // Reminder DMs. Optional so an older API response still loads (reminders off).
+  followReminderEnabled?: boolean;
+  followReminderMessage?: string | null;
+  followReminderDelayMinutes?: number | null;
+  linkReminderEnabled?: boolean;
+  linkReminderMessage?: string | null;
+  linkReminderDelayMinutes?: number | null;
+  itemName?: string | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
@@ -129,6 +139,133 @@ function ResetToDefault({
     >
       Reset to my default
     </button>
+  );
+}
+
+const MIN_REMINDER_MINUTES = 5;
+const MAX_REMINDER_MINUTES = 1380; // 23 h, so a reminder never lands after the 24 h window
+
+/** Unchanged default wording is saved as null, so the campaign keeps following the default. */
+function customOrNull(text: string, defaultText: string): string | null {
+  const trimmed = text.trim();
+  return trimmed && trimmed !== defaultText ? trimmed : null;
+}
+
+/** Stored minutes as the text shown in the hours box (150 -> "2.5"). */
+function minutesToHoursText(minutes: number): string {
+  return String(Number((minutes / 60).toFixed(2)));
+}
+
+/**
+ * Delay box in hours. The stored value stays in minutes and is only replaced
+ * when the owner types a new number, so an odd stored value (say 150 min)
+ * survives an edit that does not touch this box.
+ */
+function ReminderDelayField({
+  id,
+  minutes,
+  onMinutes,
+  hint,
+}: {
+  id: string;
+  minutes: number;
+  onMinutes: (minutes: number) => void;
+  hint: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-xs font-medium text-foreground">
+        Send it after (hours)
+      </label>
+      <Input
+        id={id}
+        type="number"
+        inputMode="decimal"
+        min={0.1}
+        max={23}
+        step={0.25}
+        value={draft ?? minutesToHoursText(minutes)}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          const hours = Number(e.target.value);
+          if (e.target.value.trim() !== "" && Number.isFinite(hours)) {
+            onMinutes(
+              Math.max(
+                MIN_REMINDER_MINUTES,
+                Math.min(MAX_REMINDER_MINUTES, Math.round(hours * 60))
+              )
+            );
+          }
+        }}
+        onBlur={() => setDraft(null)}
+        className="w-28"
+      />
+      <p className="text-xs text-muted">{hint}</p>
+    </div>
+  );
+}
+
+/** One reminder: a labelled switch, and when on, its message and delay. */
+function ReminderBlock({
+  id,
+  title,
+  enabled,
+  onToggle,
+  message,
+  onMessage,
+  defaultMessage,
+  minutes,
+  onMinutes,
+  delayHint,
+}: {
+  id: string;
+  title: string;
+  enabled: boolean;
+  onToggle: (next: boolean) => void;
+  message: string;
+  onMessage: (next: string) => void;
+  defaultMessage: string;
+  minutes: number;
+  onMinutes: (minutes: number) => void;
+  delayHint: string;
+}) {
+  return (
+    <div className="space-y-2 rounded-xl border border-border p-3">
+      <div className="flex items-center justify-between gap-3">
+        <span id={`${id}-title`} className="min-w-0 text-sm font-medium text-foreground">
+          {title}
+        </span>
+        <Toggle checked={enabled} onChange={onToggle} aria-labelledby={`${id}-title`} />
+      </div>
+      {enabled && (
+        <div className="space-y-2">
+          <label htmlFor={`${id}-message`} className="block text-xs font-medium text-foreground">
+            Reminder message
+          </label>
+          <Textarea
+            id={`${id}-message`}
+            value={message}
+            onChange={(e) => onMessage(e.target.value)}
+            placeholder={defaultMessage}
+            rows={4}
+            className="resize-none"
+            maxLength={1000}
+          />
+          <ResetToDefault
+            value={message}
+            defaultValue={defaultMessage}
+            onReset={() => onMessage(defaultMessage)}
+          />
+          <ReminderDelayField
+            id={`${id}-delay`}
+            minutes={minutes}
+            onMinutes={onMinutes}
+            hint={delayHint}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -255,6 +392,25 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   );
   const [followUpDelayMinutes, setFollowUpDelayMinutes] = useState(0);
 
+  // Reminder DMs. The choice is null until the owner (or a loaded campaign)
+  // decides: a new Instagram campaign then reads as "on", a Facebook Page or an
+  // existing campaign never turns on by itself.
+  const [followReminderChoice, setFollowReminderChoice] = useState<boolean | null>(null);
+  const [followReminderMessage, setFollowReminderMessage] = useState<string>(
+    CAMPAIGN_DEFAULTS.followReminderMessage
+  );
+  const [followReminderMinutes, setFollowReminderMinutes] = useState<number>(
+    CAMPAIGN_DEFAULTS.followReminderDelayMinutes
+  );
+  const [linkReminderChoice, setLinkReminderChoice] = useState<boolean | null>(null);
+  const [linkReminderMessage, setLinkReminderMessage] = useState<string>(
+    CAMPAIGN_DEFAULTS.linkReminderMessage
+  );
+  const [linkReminderMinutes, setLinkReminderMinutes] = useState<number>(
+    CAMPAIGN_DEFAULTS.linkReminderDelayMinutes
+  );
+  const [itemName, setItemName] = useState("");
+
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
 
   // CSV import queue. When present, each save advances to the next row instead
@@ -365,6 +521,20 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setFollowUpEnabled(c.followUpEnabled ?? false);
         setFollowUpMessage(c.followUpMessage || CAMPAIGN_DEFAULTS.followUpMessage);
         setFollowUpDelayMinutes(c.followUpDelayMinutes ?? 0);
+        // Stored values only: a saved campaign never gets a reminder switched on here.
+        setFollowReminderChoice(c.followReminderEnabled ?? false);
+        setFollowReminderMessage(
+          c.followReminderMessage || CAMPAIGN_DEFAULTS.followReminderMessage
+        );
+        setFollowReminderMinutes(
+          c.followReminderDelayMinutes ?? CAMPAIGN_DEFAULTS.followReminderDelayMinutes
+        );
+        setLinkReminderChoice(c.linkReminderEnabled ?? false);
+        setLinkReminderMessage(c.linkReminderMessage || CAMPAIGN_DEFAULTS.linkReminderMessage);
+        setLinkReminderMinutes(
+          c.linkReminderDelayMinutes ?? CAMPAIGN_DEFAULTS.linkReminderDelayMinutes
+        );
+        setItemName(c.itemName ?? "");
       })
       .catch(() => setNotFound(true))
       .finally(() => setLoading(false));
@@ -448,6 +618,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const isFacebookPage = selectedAccount?.platform === "FACEBOOK";
   const followGateOn = requireFollow && !isFacebookPage;
 
+  // A reminder only counts when it applies: the follow one needs the follow
+  // gate, the link one needs a link. Anything else is saved as off.
+  const hasLink = Boolean(trackedDestinationUrl.trim());
+  const remindersDefaultOn = mode === "new" && !isFacebookPage;
+  const followReminderOn = followGateOn && (followReminderChoice ?? remindersDefaultOn);
+  const linkReminderOn = hasLink && (linkReminderChoice ?? remindersDefaultOn);
+  const anyReminderOn = followReminderOn || linkReminderOn;
+
   function handlePostSelect(
     id: string,
     url?: string,
@@ -514,6 +692,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         ? followUpMessage.trim() || CAMPAIGN_DEFAULTS.followUpMessage
         : "",
       followUpDelayMinutes: followUpEnabled ? followUpDelayMinutes : 0,
+      followReminderEnabled: followReminderOn,
+      followReminderMessage: customOrNull(followReminderMessage, CAMPAIGN_DEFAULTS.followReminderMessage),
+      followReminderDelayMinutes: followReminderMinutes,
+      linkReminderEnabled: linkReminderOn,
+      linkReminderMessage: customOrNull(linkReminderMessage, CAMPAIGN_DEFAULTS.linkReminderMessage),
+      linkReminderDelayMinutes: linkReminderMinutes,
+      itemName: itemName.trim() || null,
       isActive: activeValue,
     };
 
@@ -1142,6 +1327,78 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 </div>
               )}
             </FlowStep>
+
+            <FlowStep
+              number={7}
+              icon={BellRing}
+              title="Reminders"
+              helper="Nudge people who stopped halfway. Each reminder is sent once per person."
+              active={anyReminderOn}
+            >
+              {!followGateOn && !hasLink ? (
+                <p className="text-xs text-muted">
+                  Add a link in step 5, or turn on the follow gate in step 4, to use
+                  reminders.
+                </p>
+              ) : (
+                <>
+                  {followGateOn && (
+                    <ReminderBlock
+                      id="follow-reminder"
+                      title="Remind people who haven't followed"
+                      enabled={followReminderOn}
+                      onToggle={setFollowReminderChoice}
+                      message={followReminderMessage}
+                      onMessage={setFollowReminderMessage}
+                      defaultMessage={CAMPAIGN_DEFAULTS.followReminderMessage}
+                      minutes={followReminderMinutes}
+                      onMinutes={setFollowReminderMinutes}
+                      delayHint="Counted from when they tap the follow button. 5 minutes to 23 hours."
+                    />
+                  )}
+                  {hasLink && (
+                    <ReminderBlock
+                      id="link-reminder"
+                      title="Remind people who haven't opened the link"
+                      enabled={linkReminderOn}
+                      onToggle={setLinkReminderChoice}
+                      message={linkReminderMessage}
+                      onMessage={setLinkReminderMessage}
+                      defaultMessage={CAMPAIGN_DEFAULTS.linkReminderMessage}
+                      minutes={linkReminderMinutes}
+                      onMinutes={setLinkReminderMinutes}
+                      delayHint="Counted from when the link is sent. 5 minutes to 23 hours."
+                    />
+                  )}
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="item-name"
+                      className="block text-xs font-medium text-foreground"
+                    >
+                      What they asked for (optional)
+                    </label>
+                    <Input
+                      id="item-name"
+                      value={itemName}
+                      onChange={(e) => setItemName(e.target.value)}
+                      placeholder="e.g. the free workflow guide"
+                      maxLength={120}
+                    />
+                    <p className="text-xs text-muted">
+                      Used where a reminder says {"{item}"}. Right now {"{item}"} reads
+                      as: <span className="text-foreground">{resolveItemName({ itemName, dmMessage })}</span>
+                    </p>
+                  </div>
+                  {anyReminderOn && (
+                    <p className="text-xs text-muted">
+                      Instagram only allows a reminder within 24 hours after the person
+                      taps a button. So with a reminder on, the first DM is a button and
+                      the link comes after the tap.
+                    </p>
+                  )}
+                </>
+              )}
+            </FlowStep>
           </div>
         </div>
       </div>
@@ -1178,6 +1435,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             followUpEnabled={followUpEnabled}
             followUpMessage={followUpMessage}
             followUpDelayMinutes={followUpDelayMinutes}
+            followReminderEnabled={followReminderOn}
+            followReminderMessage={followReminderMessage}
+            followReminderDelayMinutes={followReminderMinutes}
+            linkReminderEnabled={linkReminderOn}
+            linkReminderMessage={linkReminderMessage}
+            linkReminderDelayMinutes={linkReminderMinutes}
+            itemName={itemName}
           />
         </div>
       </div>

@@ -32,4 +32,13 @@ export const CAMPAIGN_DEFAULTS = {
 
   followUpMessage:
     "Hope the guide helps! 🙌 If you have any questions, just reply here, I read every message.",
+
+  // Reminder DMs (docs/reminders.md). {item} is what the person asked for.
+  itemFallback: "the link you asked for",
+  followReminderMessage:
+    "Hey {username}! Do you still want {item}? 👀\n\nJust follow me, then tap the button below and I'll send it over ⬇️",
+  followReminderDelayMinutes: 180,
+  linkReminderMessage:
+    "Hey {username}! I see you haven't opened {item} yet, don't forget it 👇\n\nTap it first and watch it when you're free. After 24 hours I can't send it to you anymore 🙏",
+  linkReminderDelayMinutes: 1200,
 } as const;

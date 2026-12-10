@@ -13,9 +13,6 @@ import {
 } from "./client";
 import { prisma } from "@/lib/db/client";
 import {
-  MetaApiError,
-  RateLimitError,
-  TokenExpiredError,
   getUserFollowStatus,
   likeComment,
   likeFacebookComment,
@@ -23,7 +20,6 @@ import {
   type AccountPlatform,
   sendDirectMessage,
   sendDirectMessageWithButton,
-  sendDirectMessageWithLinkButton,
   sendPrivateReply,
   sendPrivateReplyWithButton,
   sendPrivateReplyWithLinkButton,
@@ -41,175 +37,38 @@ import { CAMPAIGN_DEFAULTS } from "@/lib/automations/defaults";
 import { bindPendingNextReelsOnComment } from "@/lib/automations/next-reel";
 import { getMetaEngagementToken } from "@/lib/env";
 import {
-  buildTrackedUrl,
   renderMessageWithTracking,
   renderMessageWithoutLink,
 } from "@/lib/tracking/message";
+import {
+  buildInlineLinkFallback,
+  buildLinkButtons,
+  followGateApplies,
+  formatError,
+  isTemplateRejection,
+  sendRevealDirectMessage,
+} from "./dm-send";
+import { scheduleFollowUpMessage } from "./followup";
+import { effectiveReminders } from "@/lib/reminders/policy";
+import {
+  markLinkDelivered,
+  recordInboundMessage,
+  scheduleFollowReminder,
+  touchRecipient,
+  type RecipientRef,
+} from "@/lib/reminders/recipients";
 
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
-function formatError(error: unknown): string {
-  if (error instanceof MetaApiError) {
-    return `Meta API Error ${error.code}: ${error.message}`;
-  }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return "Unknown error";
-}
-
-// Meta rejections that a plain-text retry cannot fix: the send was refused for
-// the conversation, not for the button template. Retrying as text just burns
-// the attempt and — worse — overwrites the real error with a misleading one
-// ("invalid for a private reply", because the first attempt already used up the
-// comment's single allowed private reply).
-const NON_TEMPLATE_REJECTIONS = [
-  /outside of allowed window/i,
-  /invalid for a private reply/i,
-  /requested user cannot be found/i,
-];
-
-function isTemplateRejection(error: unknown): boolean {
-  if (error instanceof TokenExpiredError || error instanceof RateLimitError) {
-    return false;
-  }
-  const message = error instanceof Error ? error.message : "";
-  return !NON_TEMPLATE_REJECTIONS.some((pattern) => pattern.test(message));
-}
-
-type WorkerTrackedLink = {
-  slug: string;
-  label: string | null;
-  destinationUrl: string;
-};
-
 /**
- * Build the tappable link buttons for a DM. The first link uses the campaign's
- * `linkButtonLabel`; each additional link uses its own stored `label`. Capped at
- * Meta's 3-button limit for a button template.
+ * When the person actually tapped or wrote: the moment the webhook queued the
+ * job, not the moment a retry got around to running it. The 24 hour window is
+ * measured from this.
  */
-function buildLinkButtons(
-  trackedLinks: WorkerTrackedLink[],
-  primaryLabel: string | null
-): { title: string; url: string }[] {
-  return trackedLinks.slice(0, 3).map((link, index) => ({
-    url: buildTrackedUrl(link.slug),
-    title:
-      (index === 0 ? primaryLabel : link.label) ||
-      link.label ||
-      CAMPAIGN_DEFAULTS.secondaryButtonLabel,
-  }));
-}
-
-/**
- * Fallback text when Meta rejects the button template: render the primary link
- * inline, then append any extra tracked URLs on their own lines so no link is
- * lost.
- */
-function buildInlineLinkFallback(
-  message: string,
-  commenterName: string | null | undefined,
-  trackedLinks: WorkerTrackedLink[],
-  bodyText: string
-): string {
-  const base =
-    renderMessageWithTracking({ message, commenterName, trackedLinks }) ||
-    bodyText;
-  const extraUrls = trackedLinks.slice(1).map((link) => buildTrackedUrl(link.slug));
-  return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
-}
-
-type RevealAutomation = {
-  dmMessage: string;
-  linkButtonLabel: string | null;
-  trackedLinks: WorkerTrackedLink[];
-  instagramAccount: { instagramId: string; platform: AccountPlatform };
-};
-
-// Facebook exposes no "does this person follow/like the Page" check, so a
-// follow gate can only run on Instagram. On a Page it is ignored.
-function followGateApplies(automation: {
-  requireFollow: boolean;
-  instagramAccount: { platform: AccountPlatform };
-}): boolean {
-  return automation.requireFollow && automation.instagramAccount.platform === "INSTAGRAM";
-}
-
-/**
- * Deliver a campaign's reveal message as a direct message. Shared by the
- * button-tap (postback) path and the DM keyword-trigger path — both already
- * have an open conversation with the user, so neither uses a private reply.
- */
-async function sendRevealDirectMessage(
-  accessToken: string,
-  automation: RevealAutomation,
-  userId: string,
-  commenterName: string | null,
-  context: string
-): Promise<void> {
-  const { platform } = automation.instagramAccount;
-
-  if (automation.trackedLinks.length === 0) {
-    await sendDirectMessage(
-      accessToken,
-      automation.instagramAccount.instagramId,
-      userId,
-      renderMessageWithTracking({
-        message: automation.dmMessage,
-        commenterName,
-        trackedLinks: automation.trackedLinks,
-      }),
-      platform
-    );
-    return;
-  }
-
-  // Try button template first; if Meta rejects it, fall back to inline links.
-  const bodyText =
-    renderMessageWithoutLink({
-      message: automation.dmMessage,
-      commenterName,
-    }) || CAMPAIGN_DEFAULTS.linkIntro;
-  const buttons = buildLinkButtons(
-    automation.trackedLinks,
-    automation.linkButtonLabel
-  );
-
-  try {
-    await sendDirectMessageWithLinkButton(
-      accessToken,
-      automation.instagramAccount.instagramId,
-      userId,
-      bodyText,
-      buttons,
-      platform
-    );
-  } catch (buttonError) {
-    // A closed messaging window rejects the text retry too, so don't let it
-    // overwrite the original error with a misleading one.
-    if (!isTemplateRejection(buttonError)) throw buttonError;
-
-    console.log(
-      `[DM Worker] Button template rejected in ${context}, falling back to inline link:`,
-      formatError(buttonError)
-    );
-    try {
-      await sendDirectMessage(
-        accessToken,
-        automation.instagramAccount.instagramId,
-        userId,
-        buildInlineLinkFallback(
-          automation.dmMessage,
-          commenterName,
-          automation.trackedLinks,
-          bodyText
-        ),
-        platform
-      );
-    } catch {
-      throw buttonError;
-    }
-  }
+function interactionTime(job: { timestamp?: number }): Date {
+  return typeof job.timestamp === "number" && Number.isFinite(job.timestamp)
+    ? new Date(job.timestamp)
+    : new Date();
 }
 
 async function likeMatchedComment(
@@ -628,6 +487,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // status at comment time: confirmed followers get the link now, everyone
     // else gets the "follow me first" prompt (re-verified on tap).
     const followGate = followGateApplies(automation);
+    // Reminder DMs need a button to tap first. A campaign with its own opening
+    // DM already has one, so this only matters when it has none.
+    const remindersOn = !useOpeningDm && effectiveReminders(automation).any;
     let sendFollowPrompt = false;
     if (followGate && !useOpeningDm) {
       const alreadyFollows = await getUserFollowStatus(accessToken, commenterId);
@@ -671,6 +533,24 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           automation.followPromptButtonLabel ||
             CAMPAIGN_DEFAULTS.followPromptButtonLabel,
           `followcheck:${automation.id}`,
+          platform
+        );
+      } else if (remindersOn) {
+        // A reminder is on, so nobody gets the link straight from the comment:
+        // Meta allows one private reply per comment, and a reminder is only
+        // possible after the person taps (docs/reminders.md). Followers and
+        // campaigns without a follow gate get the default opening button.
+        await sendPrivateReplyWithButton(
+          accessToken,
+          automation.instagramAccount.instagramId,
+          commentId,
+          renderMessageWithTracking({
+            message: CAMPAIGN_DEFAULTS.openingDmMessage,
+            commenterName,
+            trackedLinks: [],
+          }),
+          CAMPAIGN_DEFAULTS.openingDmButtonLabel,
+          followGate ? `followcheck:${automation.id}` : `reveal:${automation.id}`,
           platform
         );
       } else if (automation.trackedLinks.length > 0) {
@@ -841,6 +721,21 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     return;
   }
 
+  // Reminder bookkeeping (docs/reminders.md). A real tap opens the 24 hour
+  // window; the read fallback is not a tap, so it only gets its row (and token)
+  // right before it sends. Never throws: on a database error recipient is null
+  // and the normal untokenised link goes out.
+  const reminders = effectiveReminders(automation);
+  let recipient: RecipientRef | null = null;
+  if (reminders.any && !fallback) {
+    recipient = await touchRecipient({
+      automation,
+      userId,
+      commenterName,
+      interactionAt: interactionTime(job),
+    });
+  }
+
   // Follow-gate: before revealing the link, verify the user follows. On a
   // `followcheck:` tap a non-follower gets the prompt again (no quota spent);
   // on a read fallback a non-follower is silently skipped — the gate must not
@@ -880,8 +775,19 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
           formatError(error)
         );
       }
+      // A tap that ends in the follow prompt starts the follow reminder clock.
+      if (reminders.follow) {
+        await scheduleFollowReminder({
+          recipient,
+          delayMinutes: automation.followReminderDelayMinutes,
+        });
+      }
       return;
     }
+  }
+
+  if (reminders.any && fallback) {
+    recipient = await touchRecipient({ automation, userId, commenterName });
   }
 
   const usage = await reserveWorkspaceDMSend(automation.workspaceId);
@@ -912,29 +818,21 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       automation,
       userId,
       commenterName,
-      "postback"
+      "postback",
+      { clickToken: recipient?.clickToken }
     );
+    // The link is out: stop the follow reminder, start the link reminder.
+    // Swallows its own errors so it can never fail (and re-send) this DM.
+    await markLinkDelivered({
+      recipient,
+      scheduleLinkReminder: reminders.link,
+      delayMinutes: automation.linkReminderDelayMinutes,
+    });
     // Optional appreciation follow-up: once the link has been delivered, send a
     // short thank-you. It is scheduled as its own delayed job so it can go out
     // some minutes later (followUpDelayMinutes) rather than immediately. The
     // deterministic job id dedupes repeat button taps to one follow-up per user.
-    if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-      const delayMs =
-        Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000;
-      await getDMQueue().add(
-        FOLLOWUP_JOB_NAME,
-        {
-          instagramAccountId: automation.instagramAccount.instagramId,
-          userId,
-          automationId: automation.id,
-          commenterName,
-        },
-        {
-          delay: delayMs,
-          jobId: `followup_${automation.id}_${userId}`,
-        }
-      );
-    }
+    await scheduleFollowUpMessage(automation, userId, commenterName);
     await prisma.dmLog.upsert({
       where: {
         automationId_commentId: { automationId: automation.id, commentId: dedupeId },
@@ -1050,6 +948,12 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  // Any inbound DM opens the 24 hour window for this person's reminder rows,
+  // whether or not a campaign has a DM trigger. Runs before everything else so
+  // a campaign lookup failure cannot lose it.
+  const sentAt = interactionTime(job);
+  await recordInboundMessage({ instagramAccountId, senderId, at: sentAt });
 
   const automations = await prisma.automation.findMany({
     where: {
@@ -1203,6 +1107,18 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       continue;
     }
 
+    // The person just messaged us, so the window is open: give them a row (and
+    // token) for the reminder DMs. Never throws; null means "send as before".
+    const reminders = effectiveReminders(automation);
+    const recipient = reminders.any
+      ? await touchRecipient({
+          automation,
+          userId: senderId,
+          commenterName,
+          interactionAt: sentAt,
+        })
+      : null;
+
     try {
       if (sendFollowPrompt) {
         const promptText = renderMessageWithoutLink({
@@ -1221,33 +1137,31 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           `followcheck:${automation.id}`,
           automation.instagramAccount.platform
         );
+        if (reminders.follow) {
+          await scheduleFollowReminder({
+            recipient,
+            delayMinutes: automation.followReminderDelayMinutes,
+          });
+        }
       } else {
         await sendRevealDirectMessage(
           accessToken,
           automation,
           senderId,
           commenterName,
-          "message trigger"
+          "message trigger",
+          { clickToken: recipient?.clickToken }
         );
+        await markLinkDelivered({
+          recipient,
+          scheduleLinkReminder: reminders.link,
+          delayMinutes: automation.linkReminderDelayMinutes,
+        });
 
         // The link has been delivered, so the appreciation follow-up applies
         // here exactly as it does after a button tap. Not scheduled behind the
         // follow prompt — no link went out yet in that branch.
-        if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-          await getDMQueue().add(
-            FOLLOWUP_JOB_NAME,
-            {
-              instagramAccountId: automation.instagramAccount.instagramId,
-              userId: senderId,
-              automationId: automation.id,
-              commenterName,
-            },
-            {
-              delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
-              jobId: `followup_${automation.id}_${senderId}`,
-            }
-          );
-        }
+        await scheduleFollowUpMessage(automation, senderId, commenterName);
       }
 
       await prisma.dmLog.upsert({

@@ -5,6 +5,35 @@ import { calculateCtr, normalizeTopKeywords } from "@/lib/tracking/analytics";
 import { buildTrackedUrl } from "@/lib/tracking/message";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
+import {
+  REMINDER_DELAY_MAX_MINUTES,
+  REMINDER_DELAY_MIN_MINUTES,
+  resolveReminderDefaults,
+} from "@/lib/reminders/policy";
+
+// Reminder DMs (docs/reminders.md). The two flags are optional with NO schema
+// default: callers that know nothing about them (Postiz) get the platform and
+// campaign based defaults in createCampaign.
+const reminderFields = {
+  followReminderEnabled: z.boolean().optional(),
+  followReminderMessage: z.string().max(1000).optional().nullable(),
+  followReminderDelayMinutes: z
+    .number()
+    .int()
+    .min(REMINDER_DELAY_MIN_MINUTES)
+    .max(REMINDER_DELAY_MAX_MINUTES)
+    .optional(),
+  linkReminderEnabled: z.boolean().optional(),
+  linkReminderMessage: z.string().max(1000).optional().nullable(),
+  linkReminderDelayMinutes: z
+    .number()
+    .int()
+    .min(REMINDER_DELAY_MIN_MINUTES)
+    .max(REMINDER_DELAY_MAX_MINUTES)
+    .optional(),
+  // What the person asked for; fills {item} in the reminder wording.
+  itemName: z.string().max(120).optional().nullable(),
+};
 
 /**
  * Campaign create/update/list, shared by the dashboard API
@@ -74,6 +103,7 @@ export const createAutomationSchema = z
     secondaryButtonLabel: z.string().max(20).optional().nullable(),
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
+    ...reminderFields,
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
@@ -134,7 +164,22 @@ export const updateAutomationSchema = z.object({
     .optional()
     .nullable(),
   secondaryButtonLabel: z.string().max(20).optional().nullable(),
+  ...reminderFields,
 });
+
+export type ReminderAnalytics = {
+  /** People sent the follow reminder (or, if they followed meanwhile, the link). */
+  followSent: number;
+  linkSent: number;
+  /** People who opened the link at all. */
+  opened: number;
+  /** People whose first open came after the link reminder went out. */
+  openedAfterReminder: number;
+};
+
+function emptyReminderAnalytics(): ReminderAnalytics {
+  return { followSent: 0, linkSent: 0, opened: 0, openedAfterReminder: 0 };
+}
 
 /**
  * Every campaign in the workspace, with its tracked links, share-report URL
@@ -189,7 +234,14 @@ export async function listCampaigns(
     })
   );
 
-  const [statusCounts, clickCounts, keywordCounts, followCounts] = await Promise.all([
+  const [
+    statusCounts,
+    clickCounts,
+    keywordCounts,
+    followCounts,
+    reminderCounts,
+    reminderOpens,
+  ] = await Promise.all([
     prisma.dmLog.groupBy({
       by: ["automationId", "status"],
       where: { workspaceId },
@@ -210,6 +262,30 @@ export async function listCampaigns(
       where: { workspaceId, followedAt: { not: null } },
       _count: { _all: true },
     }),
+    // Non-null counts per column: how many people were sent each reminder, and
+    // how many opened the link at all.
+    prisma.dmRecipient.groupBy({
+      by: ["automationId"],
+      where: { workspaceId },
+      _count: {
+        followReminderSentAt: true,
+        linkReminderSentAt: true,
+        linkClickedAt: true,
+      },
+    }),
+    // Opens that came after the link reminder went out (needs both dates).
+    prisma.dmRecipient.findMany({
+      where: {
+        workspaceId,
+        linkReminderSentAt: { not: null },
+        linkClickedAt: { not: null },
+      },
+      select: {
+        automationId: true,
+        linkReminderSentAt: true,
+        linkClickedAt: true,
+      },
+    }),
   ]);
 
   const analytics = new Map<
@@ -221,6 +297,7 @@ export async function listCampaigns(
       clicks: number;
       newFollowers: number;
       topKeywords: { keyword: string; count: number }[];
+      reminders: ReminderAnalytics;
     }
   >();
 
@@ -232,7 +309,24 @@ export async function listCampaigns(
       clicks: 0,
       newFollowers: 0,
       topKeywords: [],
+      reminders: emptyReminderAnalytics(),
     });
+  }
+
+  for (const row of reminderCounts) {
+    const item = analytics.get(row.automationId);
+    if (!item) continue;
+    item.reminders.followSent = row._count.followReminderSentAt;
+    item.reminders.linkSent = row._count.linkReminderSentAt;
+    item.reminders.opened = row._count.linkClickedAt;
+  }
+
+  for (const row of reminderOpens) {
+    const item = analytics.get(row.automationId);
+    if (!item || !row.linkReminderSentAt || !row.linkClickedAt) continue;
+    if (row.linkClickedAt > row.linkReminderSentAt) {
+      item.reminders.openedAfterReminder += 1;
+    }
   }
 
   for (const row of statusCounts) {
@@ -276,6 +370,7 @@ export async function listCampaigns(
       clicks: 0,
       newFollowers: 0,
       topKeywords: [],
+      reminders: emptyReminderAnalytics(),
     };
 
     return {
@@ -377,6 +472,15 @@ export async function createCampaign(
 
   const { pendingNextReel, matchAnyPost, matchAnyWord, openingDmEnabled } =
     parsed.data;
+  // Reminder defaults depend on the platform, the follow gate and whether the
+  // campaign has a tracked link, and an explicit value from the caller wins.
+  const reminders = resolveReminderDefaults({
+    platform: instagramAccount.platform,
+    hasLink: linkCreates.length > 0,
+    requireFollow,
+    followReminderEnabled: parsed.data.followReminderEnabled,
+    linkReminderEnabled: parsed.data.linkReminderEnabled,
+  });
   // A post is only stored for the "specific post" trigger.
   const isSpecificPost = !pendingNextReel && !matchAnyPost;
   const publicReplyList = (
@@ -438,6 +542,21 @@ export async function createCampaign(
       likeComment: parsed.data.likeComment,
       isActive: options.forceDraft ? false : parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
+      followReminderEnabled: reminders.followReminderEnabled,
+      followReminderMessage: reminders.followReminderEnabled
+        ? parsed.data.followReminderMessage?.trim() || null
+        : null,
+      ...(parsed.data.followReminderDelayMinutes !== undefined
+        ? { followReminderDelayMinutes: parsed.data.followReminderDelayMinutes }
+        : {}),
+      linkReminderEnabled: reminders.linkReminderEnabled,
+      linkReminderMessage: reminders.linkReminderEnabled
+        ? parsed.data.linkReminderMessage?.trim() || null
+        : null,
+      ...(parsed.data.linkReminderDelayMinutes !== undefined
+        ? { linkReminderDelayMinutes: parsed.data.linkReminderDelayMinutes }
+        : {}),
+      itemName: parsed.data.itemName?.trim() || null,
       workspaceId,
       instagramAccountId: instagramAccount.id,
       reportShareSlug: generateReportShareSlug(),
@@ -502,6 +621,68 @@ export async function updateCampaign(
   if (automationData.followUpEnabled === false) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
+  }
+  // Reminder DMs: keep the stored flags consistent with the rest of the
+  // campaign, so a reminder can never be on for a campaign that cannot send it.
+  // The follow reminder needs the follow gate (Instagram only); the link
+  // reminder needs a tracked link, counted as it will be AFTER this update.
+  {
+    const existingLinkCount = await prisma.trackedLink.count({
+      where: { automationId },
+    });
+    let linkCount = existingLinkCount;
+    if (trackedDestinationUrl !== undefined && trackedDestinationUrl !== null) {
+      if (trackedDestinationUrl === "") {
+        if (linkCount > 0) linkCount -= 1;
+      } else if (linkCount === 0) {
+        linkCount += 1;
+      }
+    }
+    if (secondaryDestinationUrl !== undefined && secondaryDestinationUrl !== null) {
+      const hasSecond = linkCount >= 2;
+      if (secondaryDestinationUrl === "") {
+        if (hasSecond) linkCount -= 1;
+      } else if (!hasSecond) {
+        linkCount += 1;
+      }
+    }
+
+    const requireFollowAfter =
+      automationData.requireFollow ?? existing.requireFollow;
+    const followAfter =
+      (automationData.followReminderEnabled ?? existing.followReminderEnabled) &&
+      requireFollowAfter &&
+      existing.instagramAccount.platform === "INSTAGRAM";
+    const linkAfter =
+      (automationData.linkReminderEnabled ?? existing.linkReminderEnabled) &&
+      linkCount > 0;
+
+    if (
+      automationData.followReminderEnabled !== undefined ||
+      followAfter !== existing.followReminderEnabled
+    ) {
+      automationData.followReminderEnabled = followAfter;
+    }
+    if (
+      automationData.linkReminderEnabled !== undefined ||
+      linkAfter !== existing.linkReminderEnabled
+    ) {
+      automationData.linkReminderEnabled = linkAfter;
+    }
+    // A switched-off reminder drops its custom wording, like the follow-up does.
+    if (!followAfter) automationData.followReminderMessage = null;
+    if (!linkAfter) automationData.linkReminderMessage = null;
+    if (typeof automationData.followReminderMessage === "string") {
+      automationData.followReminderMessage =
+        automationData.followReminderMessage.trim() || null;
+    }
+    if (typeof automationData.linkReminderMessage === "string") {
+      automationData.linkReminderMessage =
+        automationData.linkReminderMessage.trim() || null;
+    }
+    if (typeof automationData.itemName === "string") {
+      automationData.itemName = automationData.itemName.trim() || null;
+    }
   }
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {

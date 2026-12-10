@@ -4,6 +4,11 @@ export function generateTrackedLinkSlug() {
   return randomBytes(7).toString("base64url");
 }
 
+/** Per-person link token: 18 random bytes, url-safe (24 characters). */
+export function generateClickToken() {
+  return randomBytes(18).toString("base64url");
+}
+
 export function hashClickIp(ipAddress: string | null | undefined) {
   if (!ipAddress) return null;
 
