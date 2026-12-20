@@ -129,9 +129,17 @@ model WorkspaceInvitation {
 /// Which Meta surface a connected account lives on. A FACEBOOK row is a
 /// Facebook Page: `instagramId` holds the Page ID, `accessToken` a Page token
 /// (no expiry), and DMs go out as Messenger private replies.
+///
+/// YouTube, Threads and TikTok (docs/social-replies.md) answer comments with a
+/// public reply only (no DM API on those platforms): `instagramId` holds the
+/// channel id, Threads user id or TikTok open_id, `accessToken` the encrypted
+/// access token and `refreshToken` the encrypted refresh token.
 enum AccountPlatform {
   INSTAGRAM
   FACEBOOK
+  YOUTUBE
+  THREADS
+  TIKTOK
 }
 
 model InstagramAccount {
@@ -143,6 +151,9 @@ model InstagramAccount {
   name              String?
   accessToken       String
   tokenExpiresAt    DateTime?
+  // YouTube / Threads / TikTok only (encrypted like accessToken).
+  refreshToken          String?
+  refreshTokenExpiresAt DateTime?
   webhookSubscribed Boolean  @default(false)
   connectedAt       DateTime @default(now())
   updatedAt         DateTime @updatedAt

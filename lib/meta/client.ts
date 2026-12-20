@@ -17,7 +17,10 @@ function facebookGraphBase() {
  * graph.instagram.com; Facebook Pages send Messenger messages through
  * graph.facebook.com with a Page token. The request bodies are identical.
  */
-export type AccountPlatform = "INSTAGRAM" | "FACEBOOK";
+// The Meta helpers only ever act on INSTAGRAM and FACEBOOK accounts; the other
+// values exist on the shared account table (docs/social-replies.md) and never
+// reach these code paths, because Meta webhooks only match Meta account ids.
+export type AccountPlatform = "INSTAGRAM" | "FACEBOOK" | "YOUTUBE" | "THREADS" | "TIKTOK";
 
 function messagingBase(platform: AccountPlatform) {
   return platform === "FACEBOOK" ? facebookGraphBase() : instagramGraphBase();

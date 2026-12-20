@@ -3,6 +3,8 @@ import { getAgentContext } from "@/lib/agent-auth";
 import { getWorkspaceInstagramAccount } from "@/lib/instagram-accounts";
 import { getPagePosts, getUserMedia } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
+import { listSocialPosts } from "@/lib/social/accounts";
+import { isSocialPlatform } from "@/lib/social/types";
 
 export const runtime = "nodejs";
 
@@ -37,6 +39,32 @@ export async function GET(request: NextRequest) {
   const limit = Number.isFinite(parsedLimit)
     ? Math.min(Math.max(parsedLimit, 1), 50)
     : 10;
+
+  // YouTube / Threads / TikTok (docs/social-replies.md).
+  if (isSocialPlatform(account.platform)) {
+    try {
+      const posts = await listSocialPosts(account, limit);
+      return NextResponse.json({
+        success: true,
+        data: posts.map((post) => ({
+          id: post.id,
+          caption: post.caption,
+          mediaType: "VIDEO",
+          productType: null,
+          permalink: post.permalink,
+          timestamp: post.timestamp,
+          likes: null,
+          comments: post.comments,
+        })),
+      });
+    } catch (err) {
+      console.error(`[Agent Posts] ${account.platform} error:`, (err as Error).message);
+      return NextResponse.json(
+        { success: false, error: `Failed to fetch ${account.platform} posts: ${(err as Error).message}` },
+        { status: 502 }
+      );
+    }
+  }
 
   try {
     const token = decryptToken(account.accessToken);

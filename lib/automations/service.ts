@@ -5,6 +5,7 @@ import { calculateCtr, normalizeTopKeywords } from "@/lib/tracking/analytics";
 import { buildTrackedUrl } from "@/lib/tracking/message";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
+import { isSocialPlatform } from "@/lib/social/types";
 import {
   REMINDER_DELAY_MAX_MINUTES,
   REMINDER_DELAY_MIN_MINUTES,
@@ -68,7 +69,8 @@ export const createAutomationSchema = z
     keywords: z.array(z.string().min(1).max(50)).max(10).optional().default([]),
     matchAnyWord: z.boolean().optional().default(false),
     dmTriggerEnabled: z.boolean().optional().default(false),
-    dmMessage: z.string().min(1).max(1000),
+    // Optional for YouTube / Threads / TikTok, which have no DM (checked in createCampaign).
+    dmMessage: z.string().max(1000).optional().default(""),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
     openingDmButtonLabel: z.string().max(64).optional().nullable(),
@@ -440,7 +442,26 @@ export async function createCampaign(
       "Next-post campaigns are Instagram only. For a Facebook Page, pick a post or any post."
     );
   }
-  const requireFollow = parsed.data.requireFollow && !isFacebookPage;
+  // YouTube / Threads / TikTok (docs/social-replies.md): no DM, no follow
+  // check, no reminders, no inbox trigger. The public reply IS the campaign.
+  const isPublicReplyOnly = isSocialPlatform(instagramAccount.platform);
+  if (isPublicReplyOnly && parsed.data.pendingNextReel) {
+    return fail(
+      400,
+      `Next-post campaigns are Instagram only. For ${instagramAccount.platform}, pick a post or any post.`
+    );
+  }
+  if (isPublicReplyOnly && parsed.data.publicReplyEnabled === false) {
+    return fail(
+      400,
+      `${instagramAccount.platform} has no DM, so its campaigns must reply publicly. Leave publicReplyEnabled on.`
+    );
+  }
+  if (!isPublicReplyOnly && !parsed.data.dmMessage.trim()) {
+    return fail(400, "dmMessage is required for Instagram and Facebook campaigns");
+  }
+  const requireFollow =
+    parsed.data.requireFollow && !isFacebookPage && !isPublicReplyOnly;
 
   const { trackedDestinationUrl, secondaryDestinationUrl, secondaryButtonLabel } =
     parsed.data;
@@ -474,7 +495,9 @@ export async function createCampaign(
     parsed.data;
   // Reminder defaults depend on the platform, the follow gate and whether the
   // campaign has a tracked link, and an explicit value from the caller wins.
-  const reminders = resolveReminderDefaults({
+  const reminders = isPublicReplyOnly
+    ? { followReminderEnabled: false, linkReminderEnabled: false }
+    : resolveReminderDefaults({
     platform: instagramAccount.platform,
     hasLink: linkCreates.length > 0,
     requireFollow,
@@ -508,9 +531,9 @@ export async function createCampaign(
       matchAnyPost,
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
-      dmTriggerEnabled: parsed.data.dmTriggerEnabled,
-      dmMessage: parsed.data.dmMessage,
-      openingDmEnabled,
+      dmTriggerEnabled: isPublicReplyOnly ? false : parsed.data.dmTriggerEnabled,
+      dmMessage: parsed.data.dmMessage.trim() || (isPublicReplyOnly ? "(public reply only)" : ""),
+      openingDmEnabled: openingDmEnabled && !isPublicReplyOnly,
       openingDmMessage: openingDmEnabled
         ? parsed.data.openingDmMessage || null
         : null,
@@ -525,7 +548,7 @@ export async function createCampaign(
       followPromptButtonLabel: requireFollow
         ? parsed.data.followPromptButtonLabel || null
         : null,
-      followUpEnabled: parsed.data.followUpEnabled,
+      followUpEnabled: parsed.data.followUpEnabled && !isPublicReplyOnly,
       followUpMessage: parsed.data.followUpEnabled
         ? parsed.data.followUpMessage || null
         : null,

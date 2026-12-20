@@ -7,14 +7,18 @@ export interface AccountOption {
   username: string;
   instagramId: string;
   name?: string | null;
-  platform?: "INSTAGRAM" | "FACEBOOK";
+  platform?: "INSTAGRAM" | "FACEBOOK" | "YOUTUBE" | "THREADS" | "TIKTOK";
 }
 
 /** How an account reads in a picker: @handle for Instagram, name for a Page. */
 export function accountLabel(account: AccountOption): string {
-  return account.platform === "FACEBOOK"
-    ? `${account.name ?? account.username} (Facebook Page)`
-    : `@${account.username}`;
+  if (account.platform === "FACEBOOK") {
+    return `${account.name ?? account.username} (Facebook Page)`;
+  }
+  // YouTube / Threads / TikTok (docs/social-replies.md): public replies only.
+  const social: Record<string, string> = { YOUTUBE: "YouTube", THREADS: "Threads", TIKTOK: "TikTok" };
+  const platformName = account.platform ? social[account.platform] : undefined;
+  return platformName ? `@${account.username} (${platformName})` : `@${account.username}`;
 }
 
 interface AccountSelectProps {

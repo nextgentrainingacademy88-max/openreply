@@ -2,6 +2,7 @@ import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
 import { sweepReminders } from "@/lib/reminders/sweep";
+import { sweepSocialComments } from "@/lib/social/sweep";
 import os from "node:os";
 
 const worker = createDMWorker();
@@ -53,8 +54,19 @@ async function pollReminders() {
   }
 }
 
+// YouTube / Threads / TikTok campaigns (docs/social-replies.md): no usable
+// webhooks, so their comments are polled here too. Independent of the others.
+async function pollSocial() {
+  try {
+    await sweepSocialComments();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("[DM Worker] Social comment sweep failed:", message);
+  }
+}
+
 async function poll() {
-  await Promise.allSettled([pollComments(), pollReminders()]);
+  await Promise.allSettled([pollComments(), pollReminders(), pollSocial()]);
 }
 
 // Kick off one sweep shortly after boot, then on a fixed interval.

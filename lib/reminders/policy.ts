@@ -6,7 +6,7 @@
 
 import { CAMPAIGN_DEFAULTS } from "@/lib/automations/defaults";
 
-type Platform = "INSTAGRAM" | "FACEBOOK";
+type Platform = "INSTAGRAM" | "FACEBOOK" | "YOUTUBE" | "THREADS" | "TIKTOK";
 
 export const REMINDER_DELAY_MIN_MINUTES = 5;
 // 23 h, so a reminder never lands after the 24 h messaging window closes.
