@@ -123,7 +123,7 @@ export async function handleSocialCallback(
       const cookie = request.cookies.get(PKCE_COOKIE)?.value;
       if (!cookie) return settings(platform, "invalid");
       tokens = await tiktok.exchangeTikTokCode(code, decryptToken(cookie), redirectUri);
-      const account = await tiktok.getTikTokAccount(tokens.accessToken);
+      const account = await tiktok.getTikTokAccount(tokens.accessToken, tokens.openId);
       rawId = account.id;
       username = account.username || account.id;
       name = account.displayName;

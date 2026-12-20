@@ -24,7 +24,9 @@ export async function GET(request: NextRequest) {
   }
 
   const pending = await prisma.automation.findMany({
-    where: { pendingNextReel: true },
+    // Instagram only: this reads Instagram media with the account token, and a
+    // Google / Threads / TikTok token must never go to graph.instagram.com.
+    where: { pendingNextReel: true, instagramAccount: { platform: "INSTAGRAM" } },
     include: { instagramAccount: true },
   });
 

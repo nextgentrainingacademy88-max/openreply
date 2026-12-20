@@ -77,6 +77,7 @@ async function tokenRequest(params: Record<string, string>): Promise<TokenSet> {
   }
   const now = Date.now();
   return {
+    openId: (body.open_id as string | undefined) ?? (body.business_id as string | undefined) ?? null,
     accessToken: String(body.access_token),
     accessTokenExpiresAt: new Date(now + Number(body.expires_in ?? 86400) * 1000),
     refreshToken: (body.refresh_token as string | undefined) ?? params.refresh_token ?? null,
@@ -176,7 +177,9 @@ export function unwrapToolResult(result: Record<string, any> | undefined, tool: 
       `TikTok ${tool}: ${payload?.message ?? text ?? "error"}${code !== undefined ? ` (code ${code})` : ""}`,
       "TIKTOK",
       null,
-      code === 40104 || code === 40105
+      code === 40104 || code === 40105,
+      // A Business API error code means TikTok refused the call: nothing posted.
+      true
     );
   }
   return (payload?.data ?? payload ?? {}) as Record<string, any>;

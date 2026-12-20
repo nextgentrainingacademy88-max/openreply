@@ -55,20 +55,47 @@ async function refresh(platform: SocialPlatform, account: SocialAccountRow): Pro
   };
 }
 
-/** A working access token, refreshed and saved first when it is about to expire. */
+function usable(platform: SocialPlatform, expiresAt: Date | null): boolean {
+  return (expiresAt?.getTime() ?? 0) - ACCESS_MARGIN_MS[platform] > Date.now();
+}
+
+/**
+ * A working access token, refreshed and saved first when it is about to expire.
+ * The save is conditional on the row not having changed, so when the worker and
+ * the web app refresh at the same moment only one write wins and the other
+ * re-reads it. The in-memory row is updated so later calls in the same pass
+ * never refresh again with a stale refresh token.
+ */
 export async function getFreshAccessToken(account: SocialAccountRow): Promise<string> {
   const platform = account.platform as SocialPlatform;
-  const expiresAt = account.tokenExpiresAt?.getTime() ?? 0;
-  if (account.accessToken && expiresAt - ACCESS_MARGIN_MS[platform] > Date.now()) {
+  if (account.accessToken && usable(platform, account.tokenExpiresAt)) {
     return decryptToken(account.accessToken);
   }
+  const previousExpiry = account.tokenExpiresAt;
   try {
     const tokens = await refresh(platform, account);
-    await saveTokens(account.id, tokens);
+    const encrypted = {
+      accessToken: encryptToken(tokens.accessToken),
+      tokenExpiresAt: tokens.accessTokenExpiresAt,
+      ...(tokens.refreshToken ? { refreshToken: encryptToken(tokens.refreshToken) } : {}),
+      ...(tokens.refreshTokenExpiresAt ? { refreshTokenExpiresAt: tokens.refreshTokenExpiresAt } : {}),
+    };
+    const { count } = await prisma.instagramAccount.updateMany({
+      where: { id: account.id, tokenExpiresAt: previousExpiry },
+      data: encrypted,
+    });
+    if (count === 0) {
+      const latest = await rereadUsable(account);
+      if (latest) return latest;
+    }
+    Object.assign(account, encrypted);
     return tokens.accessToken;
   } catch (error) {
+    // Someone else may have refreshed meanwhile.
+    const latest = await rereadUsable(account);
+    if (latest) return latest;
     // A Threads token that is still valid keeps working even if renewal fails.
-    if (platform === "THREADS" && account.accessToken && expiresAt > Date.now()) {
+    if (platform === "THREADS" && account.accessToken && (previousExpiry?.getTime() ?? 0) > Date.now()) {
       console.warn("[Social] Threads token refresh failed, using current token:", (error as Error).message);
       return decryptToken(account.accessToken);
     }
@@ -76,16 +103,14 @@ export async function getFreshAccessToken(account: SocialAccountRow): Promise<st
   }
 }
 
-export async function saveTokens(accountId: string, tokens: TokenSet) {
-  await prisma.instagramAccount.update({
-    where: { id: accountId },
-    data: {
-      accessToken: encryptToken(tokens.accessToken),
-      tokenExpiresAt: tokens.accessTokenExpiresAt,
-      ...(tokens.refreshToken ? { refreshToken: encryptToken(tokens.refreshToken) } : {}),
-      ...(tokens.refreshTokenExpiresAt ? { refreshTokenExpiresAt: tokens.refreshTokenExpiresAt } : {}),
-    },
+async function rereadUsable(account: SocialAccountRow): Promise<string | null> {
+  const row = await prisma.instagramAccount.findUnique({
+    where: { id: account.id },
+    select: { accessToken: true, tokenExpiresAt: true, refreshToken: true, refreshTokenExpiresAt: true },
   });
+  if (!row || !usable(account.platform as SocialPlatform, row.tokenExpiresAt)) return null;
+  Object.assign(account, row);
+  return decryptToken(row.accessToken);
 }
 
 /** Create or update a connected account after an OAuth round trip. */
@@ -132,9 +157,10 @@ export function rawAccountId(account: SocialAccountRow): string {
 
 export async function listSocialPosts(
   account: SocialAccountRow,
-  limit: number
+  limit: number,
+  accessToken?: string
 ): Promise<SocialPost[]> {
-  const token = await getFreshAccessToken(account);
+  const token = accessToken ?? (await getFreshAccessToken(account));
   const rawId = rawAccountId(account);
   switch (account.platform as SocialPlatform) {
     case "YOUTUBE":

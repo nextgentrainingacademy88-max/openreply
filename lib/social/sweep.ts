@@ -128,10 +128,10 @@ let running = false;
 const lastYouTubePoll = new Map<string, number>();
 const recentPostsCache = new Map<string, { at: number; ids: string[] }>();
 
-async function recentPostIds(account: SocialAccountRow): Promise<string[]> {
+async function recentPostIds(account: SocialAccountRow, token: string): Promise<string[]> {
   const cached = recentPostsCache.get(account.id);
   if (cached && Date.now() - cached.at < 30 * 60_000) return cached.ids;
-  const posts = await listSocialPosts(account, CATCH_ALL_POSTS());
+  const posts = await listSocialPosts(account, CATCH_ALL_POSTS(), token);
   const ids = posts.map((p) => p.id);
   recentPostsCache.set(account.id, { at: Date.now(), ids });
   return ids;
@@ -149,7 +149,7 @@ async function collectComments(
     campaigns.filter((c) => c.postId && !c.matchAnyPost).map((c) => c.postId as string)
   );
   if (campaigns.some((c) => c.matchAnyPost)) {
-    for (const id of await recentPostIds(account)) postIds.add(id);
+    for (const id of await recentPostIds(account, token)) postIds.add(id);
   }
   const all: SocialComment[] = [];
   for (const postId of postIds) {
@@ -194,7 +194,8 @@ async function answer(account: SocialAccountRow, token: string, candidate: Candi
       status: "PENDING",
       attempts: 1,
     },
-    update: {},
+    // A comment the platform refused earlier comes back here for another try.
+    update: { status: "PENDING", attempts: { increment: 1 } },
   });
 
   if (campaign.likeComment) {
@@ -237,6 +238,20 @@ async function answer(account: SocialAccountRow, token: string, candidate: Candi
   }
 }
 
+// After this many refused tries a comment stays claimed, so one comment the
+// platform will never accept (deleted, blocked) cannot hold up the queue.
+const MAX_ATTEMPTS = 3;
+
+async function attemptsSoFar(candidate: Candidate): Promise<number> {
+  const row = await prisma.dmLog.findUnique({
+    where: {
+      automationId_commentId: { automationId: candidate.campaign.id, commentId: candidate.comment.id },
+    },
+    select: { attempts: true },
+  });
+  return row?.attempts ?? MAX_ATTEMPTS;
+}
+
 async function sweepAccount(account: SocialAccountRow, campaigns: CampaignForSweep[], now: Date) {
   if (account.platform === "YOUTUBE") {
     const last = lastYouTubePoll.get(account.id) ?? 0;
@@ -271,7 +286,18 @@ async function sweepAccount(account: SocialAccountRow, campaigns: CampaignForSwe
       await answer(account, token, candidate);
     } catch (error) {
       console.error(`[Social] ${account.platform} @${account.username} reply failed:`, errMessage(error));
+      // The platform refused it, so nothing was posted: release the claim and
+      // the comment is tried again next pass. Unknown outcomes (timeouts, 5xx)
+      // stay claimed, because a second reply is worse than none.
+      if (error instanceof SocialApiError && error.rejected && (await attemptsSoFar(candidate)) < MAX_ATTEMPTS) {
+        await prisma.processedComment
+          .delete({ where: { commentId: candidate.comment.id } })
+          .catch(() => undefined);
+      }
       if (error instanceof SocialApiError && error.authFailed) throw error;
+      // Stop this account for this pass: whatever failed (quota, a bad reply
+      // line, an outage) would most likely fail for the next comment too.
+      return;
     }
   }
 }

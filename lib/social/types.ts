@@ -17,6 +17,13 @@ export function isSocialPlatform(value: string | null | undefined): value is Soc
   return value === "YOUTUBE" || value === "THREADS" || value === "TIKTOK";
 }
 
+/** Longest public reply each platform accepts (Threads 500; TikTok reply/create 1,200; YouTube 10,000). */
+export const SOCIAL_REPLY_MAX_CHARS: Record<SocialPlatform, number> = {
+  YOUTUBE: 10000,
+  THREADS: 500,
+  TIKTOK: 1200,
+};
+
 /** Prefix stored in InstagramAccount.instagramId so ids never collide across platforms. */
 export const SOCIAL_ID_PREFIX: Record<SocialPlatform, string> = {
   YOUTUBE: "yt:",
@@ -58,6 +65,8 @@ export interface SocialPost {
 }
 
 export interface TokenSet {
+  /** TikTok: the account's open_id when the token response carries one. */
+  openId?: string | null;
   accessToken: string;
   accessTokenExpiresAt: Date | null;
   refreshToken: string | null;
@@ -70,7 +79,9 @@ export class SocialApiError extends Error {
     readonly platform: SocialPlatform,
     readonly status: number | null = null,
     /** True when the stored login no longer works and the owner must reconnect. */
-    readonly authFailed = false
+    readonly authFailed = false,
+    /** True when the platform rejected the request, so nothing was posted. */
+    readonly rejected = status !== null && status >= 400 && status < 500
   ) {
     super(message);
     this.name = "SocialApiError";

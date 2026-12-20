@@ -192,7 +192,10 @@ export async function replyToThreadsComment(
   if ([...text].length > THREADS_MAX_CHARS) {
     throw new SocialApiError(
       `Reply is longer than ${THREADS_MAX_CHARS} characters`,
-      "THREADS"
+      "THREADS",
+      null,
+      false,
+      true
     );
   }
   const container = await call(`${api()}/me/threads`, {

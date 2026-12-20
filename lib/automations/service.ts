@@ -5,7 +5,7 @@ import { calculateCtr, normalizeTopKeywords } from "@/lib/tracking/analytics";
 import { buildTrackedUrl } from "@/lib/tracking/message";
 import { generateTrackedLinkSlug } from "@/lib/tracking/server";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
-import { isSocialPlatform } from "@/lib/social/types";
+import { isSocialPlatform, SOCIAL_REPLY_MAX_CHARS } from "@/lib/social/types";
 import {
   REMINDER_DELAY_MAX_MINUTES,
   REMINDER_DELAY_MIN_MINUTES,
@@ -397,6 +397,20 @@ export type CreateCampaignOptions = {
   forceDraft?: boolean;
 };
 
+/**
+ * Reply lines for a public-reply-only platform: at least one, and short enough
+ * for the platform once the tracked link (about 60 characters) is filled in.
+ */
+function checkSocialReplyLines(platform: string, lines: string[]): string | null {
+  const clean = lines.map((l) => l.trim()).filter(Boolean);
+  if (clean.length === 0) {
+    return `${platform} has no DM: add publicReplyMessages with the offer (use {link} for the tracked link).`;
+  }
+  const max = SOCIAL_REPLY_MAX_CHARS[platform as keyof typeof SOCIAL_REPLY_MAX_CHARS];
+  const tooLong = clean.find((l) => [...l.replace(/\{link\}/gi, "x".repeat(60))].length > max);
+  return tooLong ? `${platform} replies must stay under ${max} characters with the link: "${tooLong.slice(0, 40)}..."` : null;
+}
+
 export async function createCampaign(
   workspaceId: string,
   body: unknown,
@@ -457,8 +471,21 @@ export async function createCampaign(
       `${instagramAccount.platform} has no DM, so its campaigns must reply publicly. Leave publicReplyEnabled on.`
     );
   }
-  if (!isPublicReplyOnly && !parsed.data.dmMessage.trim()) {
+  if (!isPublicReplyOnly && !parsed.data.dmMessage) {
     return fail(400, "dmMessage is required for Instagram and Facebook campaigns");
+  }
+  if (isPublicReplyOnly) {
+    // The public reply is the whole campaign here, and the default lines
+    // ("Check your DMs") would be false on a platform with no DM.
+    const lineError = checkSocialReplyLines(
+      instagramAccount.platform,
+      parsed.data.publicReplyMessages.length > 0
+        ? parsed.data.publicReplyMessages
+        : parsed.data.publicReplyMessage
+          ? [parsed.data.publicReplyMessage]
+          : []
+    );
+    if (lineError) return fail(400, lineError);
   }
   const requireFollow =
     parsed.data.requireFollow && !isFacebookPage && !isPublicReplyOnly;
@@ -532,7 +559,9 @@ export async function createCampaign(
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
       dmTriggerEnabled: isPublicReplyOnly ? false : parsed.data.dmTriggerEnabled,
-      dmMessage: parsed.data.dmMessage.trim() || (isPublicReplyOnly ? "(public reply only)" : ""),
+      dmMessage: isPublicReplyOnly
+        ? parsed.data.dmMessage.trim() || "(public reply only)"
+        : parsed.data.dmMessage,
       openingDmEnabled: openingDmEnabled && !isPublicReplyOnly,
       openingDmMessage: openingDmEnabled
         ? parsed.data.openingDmMessage || null
@@ -610,6 +639,33 @@ export async function updateCampaign(
 
   if (!existing) {
     return fail(404, "Campaign not found");
+  }
+
+  // YouTube / Threads / TikTok (docs/social-replies.md): same rules as at create.
+  if (isSocialPlatform(existing.instagramAccount.platform)) {
+    const platform = existing.instagramAccount.platform;
+    if (parsed.data.pendingNextReel === true) {
+      return fail(400, `Next-post campaigns are Instagram only. For ${platform}, pick a post or any post.`);
+    }
+    if (parsed.data.publicReplyEnabled === false) {
+      return fail(400, `${platform} has no DM, so its campaigns must reply publicly.`);
+    }
+    if (parsed.data.publicReplyMessages !== undefined || parsed.data.publicReplyMessage !== undefined) {
+      const lines =
+        parsed.data.publicReplyMessages && parsed.data.publicReplyMessages.length > 0
+          ? parsed.data.publicReplyMessages
+          : parsed.data.publicReplyMessage
+            ? [parsed.data.publicReplyMessage]
+            : [];
+      const lineError = checkSocialReplyLines(platform, lines);
+      if (lineError) return fail(400, lineError);
+    }
+    if (parsed.data.requireFollow === true) parsed.data.requireFollow = false;
+    if (parsed.data.dmTriggerEnabled === true) parsed.data.dmTriggerEnabled = false;
+    if (parsed.data.openingDmEnabled === true) parsed.data.openingDmEnabled = false;
+    if (parsed.data.followUpEnabled === true) parsed.data.followUpEnabled = false;
+    if (parsed.data.followReminderEnabled === true) parsed.data.followReminderEnabled = false;
+    if (parsed.data.linkReminderEnabled === true) parsed.data.linkReminderEnabled = false;
   }
 
   if (existing.instagramAccount.platform === "FACEBOOK") {
