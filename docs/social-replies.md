@@ -81,3 +81,34 @@ campaign (saved paused). Example body:
   "trackedDestinationUrl": "https://wa.me/601119391308?text=...%28AV-TH-1221%29"
 }
 ```
+
+## Scheduled posts
+
+A post has no id until it is live, so a campaign for a scheduled post cannot be made in advance. Set
+`SOCIAL_SCHEDULED_FILE` on the worker to a private JSON file and the worker makes each campaign itself, on the
+first pass after the post appears (`lib/social/scheduled.ts`). Keep the file out of the repo.
+
+```json
+{
+  "until": "2027-01-31T23:59:00+08:00",
+  "lineSets": { "guide": ["Here you go {username}: {link}"] },
+  "entries": [
+    {
+      "key": "tiktok-example",
+      "platform": "TIKTOK",
+      "username": "youraccount",
+      "notBefore": "2027-01-05T09:00:00+08:00",
+      "captionStart": "The first sentence of the caption",
+      "name": "Example, TikTok",
+      "link": "https://example.com/guide",
+      "lines": "guide"
+    }
+  ]
+}
+```
+
+- Captions are compared on letters and digits only, from the start of the caption, among the account's 20 newest posts.
+- The file is read on every pass. `"enabled": false` skips an entry. Nothing is made after `until`.
+- A post that already has a campaign, live or paused, never gets another. Pause a campaign rather than deleting it:
+  a deleted one can be made again while its entry is still enabled.
+- Logs: `[Scheduled] ... campaign <id> made for post <id>`.

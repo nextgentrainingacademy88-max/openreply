@@ -2,6 +2,7 @@ import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
 import { sweepReminders } from "@/lib/reminders/sweep";
+import { createScheduledCampaigns } from "@/lib/social/scheduled";
 import { sweepSocialComments } from "@/lib/social/sweep";
 import os from "node:os";
 
@@ -57,6 +58,14 @@ async function pollReminders() {
 // YouTube / Threads / TikTok campaigns (docs/social-replies.md): no usable
 // webhooks, so their comments are polled here too. Independent of the others.
 async function pollSocial() {
+  // First, so a post that just went live is swept in the same pass. A bad
+  // schedule file must never stop the replies.
+  try {
+    await createScheduledCampaigns();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("[DM Worker] Scheduled campaigns failed:", message);
+  }
   try {
     await sweepSocialComments();
   } catch (error) {
