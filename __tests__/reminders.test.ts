@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const {
   mockPrisma,
@@ -289,6 +289,9 @@ function dueClearedFor(field: "followReminderDueAt" | "linkReminderDueAt") {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.resetAllMocks();
+  // The code reads the real clock when a DM goes out, so pin it to NOW too.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
 
   mockPrisma.automation.findMany.mockResolvedValue([makeAutomation()]);
   mockPrisma.automation.findFirst.mockResolvedValue(makeAutomation());
@@ -336,6 +339,10 @@ beforeEach(() => {
   mockGetUserFollowStatus.mockResolvedValue(true);
   mockRecordFollowCheck.mockResolvedValue(undefined);
   mockQueueAdd.mockResolvedValue({});
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("first DM when a reminder is on (processComment)", () => {
@@ -623,7 +630,10 @@ describe("sweepReminders: follow reminder", () => {
 
   it("sends the link instead when they followed in the meantime, and starts the link reminder", async () => {
     mockGetUserFollowStatus.mockResolvedValue(true);
-    sweepFinds(dueFollowRow());
+    // Tapped 3 h ago (the follow delay): a 20 h link reminder still fits in 24 h.
+    sweepFinds(
+      dueFollowRow({ lastInteractionAt: new Date(NOW.getTime() - 180 * MIN) })
+    );
 
     const result = await sweepReminders(NOW);
 
@@ -632,7 +642,8 @@ describe("sweepReminders: follow reminder", () => {
     const buttons = mockSendDirectMessageWithLinkButton.mock.calls[0][4];
     expect(buttons[0].url).toContain(`?u=${TOKEN}`);
     expect(claimCall("followReminderSentAt")).toBeDefined();
-    expect(updateCalls().some((c) => c.data.linkReminderDueAt instanceof Date)).toBe(true);
+    const scheduled = updateCalls().find((c) => c.data.linkReminderDueAt instanceof Date);
+    expect(scheduled?.data.linkReminderDueAt).toEqual(new Date(NOW.getTime() + 1200 * MIN));
   });
 
   it("does not schedule the link reminder when it would land after the window", async () => {
