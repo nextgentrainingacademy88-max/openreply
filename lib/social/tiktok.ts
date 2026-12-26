@@ -274,7 +274,8 @@ export function parseTikTokComment(c: Record<string, any>, videoId: string): Soc
   return {
     id: String(c.comment_id),
     postId: String(c.video_id ?? videoId),
-    text: String(c.text ?? ""),
+    // A sticker comment has no words. Give it a label so any-word campaigns answer it.
+    text: String(c.text ?? "").trim() ? String(c.text) : "[Sticker]",
     authorId: String(c.unique_identifier ?? c.user_id ?? c.username ?? c.comment_id),
     authorName: c.username ? String(c.username) : (c.display_name ?? null),
     createdAt: new Date(Number(c.create_time ?? 0) * 1000),

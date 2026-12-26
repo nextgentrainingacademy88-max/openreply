@@ -145,6 +145,18 @@ describe("TikTok MCP helpers", () => {
     expect(c.createdAt.toISOString()).toBe("2025-12-21T11:00:00.000Z");
   });
 
+  it.each([undefined, null, "", "  "])("answers a sticker comment with text %j on an any-word campaign only", (text) => {
+    const c = parseTikTokComment(
+      { comment_id: "712", video_id: "p1", text, username: "fan2", create_time: "1797847200", status: "PUBLIC" },
+      "p1"
+    );
+    expect(c.text).toBe("[Sticker]");
+    expect(selectCandidates([c], [campaign()], new Set(), NOW, 72)).toHaveLength(1);
+    const keywordOnly = campaign({ matchAnyWord: false, keywords: ["3D"] });
+    expect(selectCandidates([c], [keywordOnly], new Set(), NOW, 72)).toHaveLength(0);
+    expect(selectCandidates([{ ...c, isOwn: true }], [campaign()], new Set(), NOW, 72)).toHaveLength(0);
+  });
+
   it("reads JSON and event-stream JSON-RPC bodies", () => {
     expect(parseRpcBody("application/json", '{"jsonrpc":"2.0","id":1,"result":{"a":1}}')?.result).toEqual({ a: 1 });
     const sse = 'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"b":2}}\n\n';
