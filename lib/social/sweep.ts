@@ -204,6 +204,7 @@ async function answer(account: SocialAccountRow, token: string, candidate: Candi
         await prisma.dmLog.update({ where, data: { commentLikedAt: new Date(), commentLikeError: null } });
       }
     } catch (error) {
+      console.error(`[Social] ${account.platform} @${account.username}: like failed on ${comment.id}:`, errMessage(error));
       await prisma.dmLog.update({ where, data: { commentLikeError: errMessage(error) } });
     }
   }
